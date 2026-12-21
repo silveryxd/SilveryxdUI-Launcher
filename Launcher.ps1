@@ -223,6 +223,22 @@ $version.ForeColor = [System.Drawing.Color]::Gray
 $version.Text = "SilveryxdUI Launcher - updates the addon from GitHub, then starts the game."
 $form.Controls.Add($version)
 
+# If we can already find the game, the Choose button stays hidden -
+# it re-appears on demand (in the Play handler) only when resolution fails.
+$state0 = Get-JsonState
+$hint0 = $null
+if ($state0) { $hint0 = $state0.gameFolder }
+$game0 = Resolve-GameFolder $hint0
+if ($game0) {
+    if ($hint0 -ne $game0) {
+        Save-JsonState ([pscustomobject]@{ gameFolder = $game0 })
+    }
+    $pick.Visible = $false
+    $status.Text = "Ready. Game found: " + $game0
+} else {
+    $status.Text = "Where is your game? Click ""Choose game folder..."" and pick the Azeroth Survivors folder (the one with AzerothSurvivorsGame.exe)."
+}
+
 # --- Play ---
 $play.Add_Click({
     $play.Enabled = $false
@@ -236,6 +252,7 @@ $play.Add_Click({
         $game = Resolve-GameFolder $hint
 
         if (-not $game) {
+            $pick.Visible = $true
             $status.Text = "Where is your game? Click ""Choose game folder..."" and pick the Azeroth Survivors folder (the one with AzerothSurvivorsGame.exe)."
             $play.Enabled = $true
             return
@@ -285,6 +302,7 @@ $pick.Add_Click({
             return
         }
         Save-JsonState ([pscustomobject]@{ gameFolder = $picked })
+        $pick.Visible = $false
         $status.Text = "Game folder saved: " + $picked
     }
 })
