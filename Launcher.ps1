@@ -34,9 +34,10 @@ $GameExe   = "AzerothSurvivorsGame.exe"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $StateFile = Join-Path $ScriptDir "launcher.json"
 # Bump by 1 with every released launcher change. Self-update applies a remote
-# version only when it is STRICTLY HIGHER than this one, so unpushed local
-# edits (same version) are never clobbered by a normal open.
-$LauncherVersion = 3
+# version only when it is HIGHER than this one (full refresh), or EQUAL (fill
+# in any missing files, never overwriting) - so unpushed local edits at the
+# same version are never clobbered by a normal open.
+$LauncherVersion = 4
 
 # ---------------- state ----------------
 
@@ -204,15 +205,24 @@ function Invoke-LauncherUpdate {
     $files = @("Launcher.ps1", "Play Azeroth Survivors.vbs", "Troubleshoot.cmd", "README.md", "LICENSE", "background.jpg", "button.jpg", "scrollbar.jpg", "launcher.ico")
 
     # 0) Version gate. Fetch just the remote Launcher.ps1 and read its
-    #    $LauncherVersion. Apply only when the remote is STRICTLY higher:
-    #    equal (or lower) means local holds the same release, or unpushed
-    #    dev work on top of it - never clobber that.
+    #    $LauncherVersion, then pick the kind of pass:
+    #      remote >  local -> full refresh: compare + swap anything that differs.
+    #      remote = local -> fill-in only: copy any file in $files that is
+    #                         MISSING locally; never overwrite existing files.
+    #                         This recovers players whose OLDER update swapped
+    #                         in this very Launcher.ps1 BEFORE the art joined
+    #                         $files - their one-shot update brought the new
+    #                         code but not the graphics, and a "strictly higher"
+    #                         gate now refuses to run (3 is not > 3), so the
+    #                         art could never arrive on its own.
+    #      remote <  local -> never downgrade; do nothing.
     try {
         $remote = (Invoke-WebRequest -Uri ($base + "Launcher.ps1") -UseBasicParsing -TimeoutSec 8).Content
     } catch { return $false }
     if (-not [bool]($remote -match '\$LauncherVersion\s*=\s*(\d+)')) { return $false }
     $remoteVersion = [int]$Matches[1]
-    if ($remoteVersion -le $LauncherVersion) { return $false }
+    if ($remoteVersion -lt $LauncherVersion) { return $false }
+    $fillMissingOnly = ($remoteVersion -eq $LauncherVersion)
 
     # 1) Stage the full set from GitHub. Any failure = offline / error: bail.
     $stage = Join-Path $env:TEMP "sui-launcher-selfupdate"
@@ -220,6 +230,9 @@ function Invoke-LauncherUpdate {
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     $complete = $true
     foreach ($f in $files) {
+        # Fill-in mode: only fill what is missing, so we never download (and
+        # never bail over a flaky failure of) a file we already have locally.
+        if ($fillMissingOnly -and (Test-Path (Join-Path $ScriptDir $f))) { continue }
         try {
             Invoke-WebRequest -Uri ($base + [uri]::EscapeDataString($f)) -OutFile (Join-Path $stage $f) -UseBasicParsing -TimeoutSec 8
         } catch { $complete = $false; break }
@@ -236,7 +249,12 @@ function Invoke-LauncherUpdate {
     $changed = $false
     foreach ($f in $files) {
         $local = Join-Path $ScriptDir $f
-        if ($f -like "*.jpg" -or $f -like "*.ico") {
+        if ($fillMissingOnly) {
+            # Equal-version pass: a change is exactly "a file we should have is
+            # absent locally". Existing files are left untouched (see the swap).
+            if (-not (Test-Path $local)) { $changed = $true; break }
+        }
+        elseif ($f -like "*.jpg" -or $f -like "*.ico") {
             $lb = $null
             if (Test-Path $local) { $lb = [System.IO.File]::ReadAllBytes($local) }
             $sb = [System.IO.File]::ReadAllBytes((Join-Path $stage $f))
@@ -248,8 +266,11 @@ function Invoke-LauncherUpdate {
     }
     if (-not $changed) { if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }; return $false }
 
-    # 3) A newer launcher exists - swap the full set into place.
+    # 3) Put the staged files into place. A full refresh overwrites everything;
+    #    a fill-in pass copies only the missing files and never clobbers files
+    #    that already exist (so local edits at an equal version stay safe).
     foreach ($f in $files) {
+        if ($fillMissingOnly -and (Test-Path (Join-Path $ScriptDir $f))) { continue }
         Copy-Item -Path (Join-Path $stage $f) -Destination (Join-Path $ScriptDir $f) -Force
     }
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -330,6 +351,10 @@ $form.MaximizeBox = $false
 # flicker while the artwork background stretches in.
 $doubleBuf = $form.GetType().GetProperties([System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic) | Where-Object { $_.Name -eq "DoubleBuffered" } | Select-Object -First 1
 [void]$doubleBuf.SetValue($form, $true)
+# Base window colour: dark, so that if the background artwork is ever missing
+# or fails to load, the window still reads dark instead of flashing bright
+# white. When the artwork does load it covers this, so it is invisible then.
+$form.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#14171D")
 
 # Artwork background. The bytes are copied into memory before GDI+ sees
 # them: Image.FromFile would keep background.jpg locked, which would
