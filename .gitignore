@@ -1,3 +1,6 @@
 # Machine-specific state - never commit
 launcher.json
 last-error.txt
+
+# Personal desktop shortcuts (created locally by the launcher, path-specific)
+*.lnk
