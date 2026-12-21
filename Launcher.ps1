@@ -17,7 +17,10 @@
 
 param(
     # Run the update logic without opening the window.
-    [switch]$SelfTest
+    [switch]$SelfTest,
+    # Internal: set on the relaunched instance after a self-update, so it
+    # doesn't try to relaunch again (guarantees at most one relaunch per open).
+    [switch]$JustUpdated
 )
 
 $ErrorActionPreference = "Stop"
@@ -180,6 +183,48 @@ function Get-Changelog([string]$gameFolder) {
     return $null
 }
 
+# ---------------- launcher self-update ----------------
+# The launcher updates ITSELF from its own repo (SilveryxdUI-Launcher).
+# Called on open (main path) and again on Play (safety net).
+# Stages the full file set in temp first, and only swaps it in if a file
+# actually differs - so a partial download never leaves a broken mix.
+# Offline-safe: returns $false (and changes nothing) if GitHub is unreachable.
+function Invoke-LauncherUpdate {
+    $base  = "https://raw.githubusercontent.com/silveryxd/SilveryxdUI-Launcher/main/"
+    $files = @("Launcher.ps1", "Play Azeroth Survivors.vbs", "Troubleshoot.cmd", "README.md", "LICENSE")
+
+    # 1) Stage the full set from GitHub. Any failure = offline / error: bail.
+    $stage = Join-Path $env:TEMP "sui-launcher-selfupdate"
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+    $complete = $true
+    foreach ($f in $files) {
+        try {
+            Invoke-WebRequest -Uri ($base + [uri]::EscapeDataString($f)) -OutFile (Join-Path $stage $f) -UseBasicParsing -TimeoutSec 8
+        } catch { $complete = $false; break }
+        if (-not (Test-Path (Join-Path $stage $f))) { $complete = $false; break }
+    }
+    if (-not $complete) { if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }; return $false }
+
+    # 2) Compare against the local copy (line endings normalized: GitHub serves
+    #    LF, the local files are CRLF). If nothing differs, we're current.
+    $norm = { param($s) if ($null -eq $s) { "" } else { ($s -replace "`r`n", "`n").Trim() } }
+    $changed = $false
+    foreach ($f in $files) {
+        $local = Join-Path $ScriptDir $f
+        $localText = if (Test-Path $local) { Get-Content $local -Raw } else { $null }
+        if ((& $norm $localText) -ne (& $norm (Get-Content (Join-Path $stage $f) -Raw))) { $changed = $true; break }
+    }
+    if (-not $changed) { if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }; return $false }
+
+    # 3) A newer launcher exists - swap the full set into place.
+    foreach ($f in $files) {
+        Copy-Item -Path (Join-Path $stage $f) -Destination (Join-Path $ScriptDir $f) -Force
+    }
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    return $true
+}
+
 # ---------------- self test ----------------
 
 if ($SelfTest) {
@@ -196,6 +241,20 @@ if ($SelfTest) {
         Write-Output ("update:      " + $upd.status + " - " + $upd.detail)
     }
     exit 0
+}
+
+# ---------------- self-update (before the window) ----------------
+# If a newer launcher is on GitHub, apply it and relaunch into the new
+# version, so the player immediately gets the latest look/logic. Skipped in
+# the relaunched instance (-JustUpdated) - and in self-test, which already
+# exited above. At most one relaunch per open.
+if (-not $JustUpdated) {
+    if (Invoke-LauncherUpdate) {
+        $main = Join-Path $ScriptDir "Launcher.ps1"
+        $arg  = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$main`" -JustUpdated"
+        Start-Process -FilePath "powershell.exe" -ArgumentList $arg
+        exit 0
+    }
 }
 
 # ---------------- window ----------------
@@ -289,6 +348,11 @@ $play.Add_Click({
     $play.Enabled = $false
     $status.Text = "Checking for updates..."
     [void][System.Windows.Forms.Application]::DoEvents()
+
+    # Safety net: make sure the launcher itself is the latest (in case the
+    # check on open couldn't reach GitHub). No relaunch - we're about to start
+    # the game, so a newer version simply waits for the next open.
+    [void](Invoke-LauncherUpdate)
 
     try {
         $state = Get-JsonState
