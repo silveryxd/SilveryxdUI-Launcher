@@ -37,7 +37,7 @@ $StateFile = Join-Path $ScriptDir "launcher.json"
 # version only when it is HIGHER than this one (full refresh), or EQUAL (fill
 # in any missing files, never overwriting) - so unpushed local edits at the
 # same version are never clobbered by a normal open.
-$LauncherVersion = 4
+$LauncherVersion = 5
 
 # ---------------- state ----------------
 
