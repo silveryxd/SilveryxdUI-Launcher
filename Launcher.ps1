@@ -162,6 +162,24 @@ function Invoke-AddonUpdate([string]$gameFolder, [string]$git) {
     }
 }
 
+# ---------------- changelog ----------------
+# Latest release first. Source of truth: the addon repo's CHANGELOG.md.
+# Fetched anonymously from GitHub (public repo - no account, no git);
+# falls back to the copy in the installed addon when offline.
+function Get-Changelog([string]$gameFolder) {
+    $url = "https://raw.githubusercontent.com/silveryxd/SilveryxdUI/main/CHANGELOG.md"
+    try {
+        $tmp = Join-Path $env:TEMP "sui-launcher-changelog.md"
+        Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 8
+        if (Test-Path $tmp) { return (Get-Content $tmp -Raw) }
+    } catch { }
+    if ($gameFolder) {
+        $local = Join-Path $gameFolder "Interface\AddOns\SilveryxdUI\CHANGELOG.md"
+        if (Test-Path $local) { return (Get-Content $local -Raw) }
+    }
+    return $null
+}
+
 # ---------------- self test ----------------
 
 if ($SelfTest) {
@@ -189,34 +207,48 @@ $form = New-Object System.Windows.Forms.Form
 $form.Text = "SilveryxdUI Launcher"
 # ClientSize (not Width/Height) so the caption fits: the old outer-height
 # sizing included the title bar, which clipped the bottom line.
-$form.ClientSize = New-Object System.Drawing.Size(470, 168)
+$form.ClientSize = New-Object System.Drawing.Size(520, 328)
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
 $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $form.MaximizeBox = $false
 
 $status = New-Object System.Windows.Forms.Label
-$status.Location = New-Object System.Drawing.Point(16, 14)
-$status.Size = New-Object System.Drawing.Size(430, 58)
+$status.Location = New-Object System.Drawing.Point(16, 12)
+$status.Size = New-Object System.Drawing.Size(488, 28)
 $status.Font = New-Object System.Drawing.Font("Segoe UI", 9)
-$status.Text = "Ready."
+$status.Text = "Loading recent changes..."
 $form.Controls.Add($status)
+
+# Changelog panel: latest release first, scrollable. Loaded at startup
+# from GitHub (raw file, no git needed), with a fallback to the copy in
+# the installed addon when offline.
+$changes = New-Object System.Windows.Forms.TextBox
+$changes.Location = New-Object System.Drawing.Point(16, 46)
+$changes.Size = New-Object System.Drawing.Size(488, 188)
+$changes.Multiline = $true
+$changes.ReadOnly = $true
+$changes.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+$changes.WordWrap = $false
+$changes.Font = New-Object System.Drawing.Font("Consolas", 9)
+$changes.Text = "..."
+$form.Controls.Add($changes)
 
 $play = New-Object System.Windows.Forms.Button
 $play.Text = "Play"
 $play.Font = New-Object System.Drawing.Font("Segoe UI", 14, [System.Drawing.FontStyle]::Bold)
-$play.Location = New-Object System.Drawing.Point(16, 84)
+$play.Location = New-Object System.Drawing.Point(16, 248)
 $play.Size = New-Object System.Drawing.Size(140, 46)
 $form.Controls.Add($play)
 
 $pick = New-Object System.Windows.Forms.Button
 $pick.Text = "Choose game folder..."
 $pick.Font = New-Object System.Drawing.Font("Segoe UI", 9)
-$pick.Location = New-Object System.Drawing.Point(172, 84)
+$pick.Location = New-Object System.Drawing.Point(172, 248)
 $pick.Size = New-Object System.Drawing.Size(160, 46)
 $form.Controls.Add($pick)
 
 $version = New-Object System.Windows.Forms.Label
-$version.Location = New-Object System.Drawing.Point(16, 140)
+$version.Location = New-Object System.Drawing.Point(16, 302)
 $version.AutoSize = $true
 $version.Font = New-Object System.Drawing.Font("Segoe UI", 8)
 $version.ForeColor = [System.Drawing.Color]::Gray
@@ -234,9 +266,22 @@ if ($game0) {
         Save-JsonState ([pscustomobject]@{ gameFolder = $game0 })
     }
     $pick.Visible = $false
-    $status.Text = "Ready. Game found: " + $game0
 } else {
     $status.Text = "Where is your game? Click ""Choose game folder..."" and pick the Azeroth Survivors folder (the one with AzerothSurvivorsGame.exe)."
+}
+
+# Show what's new (fresh from GitHub, or the installed copy if offline).
+# NOTE: the Win32 edit control only breaks lines on CRLF - a bare LF renders
+# as nothing - so normalize every line ending to CRLF before displaying.
+[void][System.Windows.Forms.Application]::DoEvents()
+$text = Get-Changelog $game0
+if ($text) {
+    $changes.Text = (($text -replace "`r`n", "`n").Replace("`n", "`r`n")).Trim()
+} else {
+    $changes.Text = "Could not load the changelog right now (offline?).`r`nPlay still works - it will update if it can reach GitHub."
+}
+if ($game0) {
+    $status.Text = "Ready. Game found: " + $game0
 }
 
 # --- Play ---
