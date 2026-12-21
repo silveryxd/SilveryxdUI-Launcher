@@ -35,9 +35,10 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $StateFile = Join-Path $ScriptDir "launcher.json"
 # Bump by 1 with every released launcher change. Self-update applies a remote
 # version only when it is HIGHER than this one (full refresh), or EQUAL (fill
-# in any missing files, never overwriting) - so unpushed local edits at the
-# same version are never clobbered by a normal open.
-$LauncherVersion = 5
+# in any missing files, and replace art whose hash differs; text is never
+# overwritten) - so unpushed local edits at the same version are never
+# clobbered by a normal open.
+$LauncherVersion = 6
 
 # ---------------- state ----------------
 
@@ -208,13 +209,17 @@ function Invoke-LauncherUpdate {
     #    $LauncherVersion, then pick the kind of pass:
     #      remote >  local -> full refresh: compare + swap anything that differs.
     #      remote = local -> fill-in only: copy any file in $files that is
-    #                         MISSING locally; never overwrite existing files.
-    #                         This recovers players whose OLDER update swapped
-    #                         in this very Launcher.ps1 BEFORE the art joined
-    #                         $files - their one-shot update brought the new
-    #                         code but not the graphics, and a "strictly higher"
-    #                         gate now refuses to run (3 is not > 3), so the
-    #                         art could never arrive on its own.
+    #                         MISSING locally, and REPLACE any ART file (jpg/ico)
+    #                         whose MD5 differs from the remote - so a changed
+    #                         background can still be delivered at an equal
+    #                         version. Local TEXT files are NEVER overwritten
+    #                         (that is what protects unpushed dev work).
+    #                         This also recovers players whose OLDER update
+    #                         swapped in this very Launcher.ps1 BEFORE the art
+    #                         joined $files - their one-shot update brought the
+    #                         new code but not the graphics, and a "strictly
+    #                         higher" gate refuses to run (3 is not > 3), so
+    #                         the art could never arrive on its own.
     #      remote <  local -> never downgrade; do nothing.
     try {
         $remote = (Invoke-WebRequest -Uri ($base + "Launcher.ps1") -UseBasicParsing -TimeoutSec 8).Content
@@ -230,13 +235,20 @@ function Invoke-LauncherUpdate {
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     $complete = $true
     foreach ($f in $files) {
-        # Fill-in mode: only fill what is missing, so we never download (and
-        # never bail over a flaky failure of) a file we already have locally.
-        if ($fillMissingOnly -and (Test-Path (Join-Path $ScriptDir $f))) { continue }
+        # Fill-in mode: skip existing TEXT files (they are never overwritten),
+        # but still fetch existing ART files so their hashes can be compared
+        # (a changed background must be replaceable at an equal version).
+        if ($fillMissingOnly -and (Test-Path (Join-Path $ScriptDir $f)) -and ($f -notlike "*.jpg" -and $f -notlike "*.ico")) { continue }
         try {
             Invoke-WebRequest -Uri ($base + [uri]::EscapeDataString($f)) -OutFile (Join-Path $stage $f) -UseBasicParsing -TimeoutSec 8
-        } catch { $complete = $false; break }
-        if (-not (Test-Path (Join-Path $stage $f))) { $complete = $false; break }
+        } catch {
+            if ($fillMissingOnly -and (Test-Path (Join-Path $ScriptDir $f))) { continue } # flaky: keep the local art
+            $complete = $false; break
+        }
+        if (-not (Test-Path (Join-Path $stage $f))) {
+            if ($fillMissingOnly -and (Test-Path (Join-Path $ScriptDir $f))) { continue }
+            $complete = $false; break
+        }
     }
     if (-not $complete) { if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }; return $false }
 
@@ -250,9 +262,18 @@ function Invoke-LauncherUpdate {
     foreach ($f in $files) {
         $local = Join-Path $ScriptDir $f
         if ($fillMissingOnly) {
-            # Equal-version pass: a change is exactly "a file we should have is
-            # absent locally". Existing files are left untouched (see the swap).
+            # Equal-version pass: a change is "a file we should have is absent
+            # locally", OR "an ART file whose MD5 differs from the remote".
+            # Existing text files never count as changed (see the swap).
             if (-not (Test-Path $local)) { $changed = $true; break }
+            if ($f -like "*.jpg" -or $f -like "*.ico") {
+                $stagedF = Join-Path $stage $f
+                if (Test-Path $stagedF) {
+                    $lb = [System.IO.File]::ReadAllBytes($local)
+                    $sb = [System.IO.File]::ReadAllBytes($stagedF)
+                    if (([BitConverter]::ToString($md5.ComputeHash($lb))) -ne ([BitConverter]::ToString($md5.ComputeHash($sb)))) { $changed = $true; break }
+                }
+            }
         }
         elseif ($f -like "*.jpg" -or $f -like "*.ico") {
             $lb = $null
@@ -266,11 +287,22 @@ function Invoke-LauncherUpdate {
     }
     if (-not $changed) { if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }; return $false }
 
-    # 3) Put the staged files into place. A full refresh overwrites everything;
-    #    a fill-in pass copies only the missing files and never clobbers files
-    #    that already exist (so local edits at an equal version stay safe).
+    # 3) Put the staged files into place. A full refresh overwrites everything.
+    #    A fill-in pass copies a file only if it is MISSING locally, or if it
+    #    is ART whose MD5 differs from the remote - existing text files are
+    #    never clobbered (so local edits at an equal version stay safe).
     foreach ($f in $files) {
-        if ($fillMissingOnly -and (Test-Path (Join-Path $ScriptDir $f))) { continue }
+        if ($fillMissingOnly) {
+            $localF = Join-Path $ScriptDir $f
+            if (Test-Path $localF) {
+                if ($f -notlike "*.jpg" -and $f -notlike "*.ico") { continue } # text: never overwrite
+                $stagedF = Join-Path $stage $f
+                if (-not (Test-Path $stagedF)) { continue }                   # fetch failed: keep local
+                $lb = [System.IO.File]::ReadAllBytes($localF)
+                $sb = [System.IO.File]::ReadAllBytes($stagedF)
+                if (([BitConverter]::ToString($md5.ComputeHash($lb))) -eq ([BitConverter]::ToString($md5.ComputeHash($sb)))) { continue } # identical art: keep
+            }
+        }
         Copy-Item -Path (Join-Path $stage $f) -Destination (Join-Path $ScriptDir $f) -Force
     }
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
